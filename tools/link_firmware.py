@@ -9,6 +9,7 @@ import subprocess
 from pathlib import Path
 from elftools.elf.elffile import ELFFile
 from image import backup, sha, STOCK_SHA
+from tc32_exec import command as tc32
 
 ROOT=Path(__file__).resolve().parents[1]
 
@@ -17,7 +18,7 @@ def main():
     original=(ROOT/'private/controller-original.bin').read_bytes();backup(original)
     tc=ROOT/'private/tc32/bin';out=ROOT/'build/target';out.mkdir(parents=True,exist_ok=True)
     def run(name,args,output=None):
-        result=subprocess.run([str(tc/f'tc32-elf-{name}.exe'),*map(str,args)],
+        result=subprocess.run([*tc32(tc/f'tc32-elf-{name}.exe'),*map(str,args)],
                               text=True,capture_output=True,check=True)
         if result.stderr: print(result.stderr)
         if output: Path(output).write_text(result.stdout,encoding='utf-8')
@@ -43,6 +44,7 @@ def main():
     run('nm',['-n','-S',elf],out/'symbols.txt')
     run('size',['-A',elf],out/'size.txt')
     expected={'.hook.init':(0xa4bc,4),'.hook.loop':(0xa4a4,4),'.hook.after_loop':(0xa4a8,2),
+              '.hook.home_hold':(0xa478,4),
               '.hook.pair':(0xb8bc,8),'.hook.connect_packet':(0x119f4,4),
               '.hook.channel':(0x1ce8,6),'.hook.phy_instant':(0x121e6,4),
               '.hook.phy_dispatch':(0x1274e,4)}
@@ -72,6 +74,12 @@ def main():
     for a,before,after in [(0x11938,'8aef','0aef'),(0x11a00,'7a0c0000','7c0c0000')]:
         if original[a:a+len(bytes.fromhex(before))]!=bytes.fromhex(before): raise ValueError('Interval preimage mismatch')
         edits.append(dict(section='interval',address=hex(a),before=before,after=after))
+    # Scan the button matrix every 1 ms instead of 5 ms (stock gate 0xd234,
+    # 16 MHz system ticks). The Home pin keeps its 10-sample debounce.
+    if original[0xd288:0xd28c]!=bytes.fromhex('80380100'): raise ValueError('Scan gate preimage mismatch')
+    edits.append(dict(section='scan_period',address='0xd288',before='80380100',after='803e0000'))
+    # The Home hold handler call in the 100 ms task list must be the stock one.
+    if original[0xa478:0xa47c]!=bytes.fromhex('02901a9e'): raise ValueError('Home hold call preimage mismatch')
     # Both the stock branch following the motor clear and the new branch
     # immediately after the BLE poll must reach the same mode-selection code.
     if original[0xa4a8:0xa4b4]!=bytes.fromhex('00a000a100a20590db9af087'):

@@ -116,6 +116,27 @@ checks do not replace runtime high-water measurements or console verification.
   buffer). Sector erase is `fe98`. All sectors `19000..3f000` were erased in
   the exact original backup; that observation alone does not authorize use.
 
+## Fork additions: input timing and power button
+
+- Scan gate `d234`: the matrix scanner `c7a4` runs when `now - [84343c] > [d288]`.
+  Stock `d288` holds 0x13880 (5 ms at 16 MHz); the fork stores 0x3e80 (1 ms).
+  Only the Home pin (PA4, bit 17) is debounced, by ten consecutive scans
+  (`84342b`, `c8d6..c8ee`), which becomes 10 ms.
+- The 100 ms task list after `a46a` calls `d0b0` (Home, raw bit 17 of `84344c`,
+  counter `84342a`; above 24 ticks it calls power-off `d8e8` unless `843468`)
+  and `d10c` (Pair, raw bit 18, counter `843444`; gated by `e088`, which is
+  `[843486]==1`, and by `84348a`/`843428`; above 24 ticks it calls the BLE pair
+  handler `b8bc` when bit 28 of `84342c` is set, else `dac4(1)`).
+  The fork replaces the `d0b0` call at `a478` with `s2_301b_home_hold`, which
+  clears `84342a` in Switch 2 Bluetooth mode and calls `d0b0` otherwise.
+  A short Pair tap is detected in the BLE loop from raw bit 18 at loop rate.
+- The radio channel hook (`1ce8` -> `s2_301b_channel`) runs once per
+  connection event in IRQ context. It timestamps the event from `800740`.
+- New state lives at `841640..8416d4`: stock RAM code (flash `7640..76d4`,
+  run address `1640..16d4`) that is copied at boot but has no branch, call or
+  pointer reaching it in the application or bootloader. The literal-reference
+  audit includes this range.
+
 ## Flash protection and outer BLE loop review - 2026-11-23
 
 The initial runtime omitted the protection step required by stock writes.

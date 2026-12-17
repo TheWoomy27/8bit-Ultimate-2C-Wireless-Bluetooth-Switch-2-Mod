@@ -11,11 +11,15 @@ s2_301b_session s2_unit __attribute__((section(".overlay.gatt")));
 s2_301b_link s2_link __attribute__((section(".overlay.smp")));
 s2_301b_actuators s2_actuators __attribute__((section(".overlay.l2cap")));
 s2_att_state s2_att __attribute__((section(".overlay.att")));
+/* Stock RAM code at run addresses 0x1640..0x16d4 (flash 0x7640..0x76d4) is
+ * copied to SRAM at boot but never branched to or referenced. */
+s2_301b_timing s2_timing __attribute__((section(".overlay.timing")));
 #ifndef S2_HOST_TARGET_TEST
 typedef char session_fits[sizeof(s2_301b_session)<=60?1:-1];
 typedef char link_fits[sizeof(s2_301b_link)<=212?1:-1];
 typedef char actuators_fit[sizeof(s2_301b_actuators)<=32?1:-1];
 typedef char att_fits[sizeof(s2_att_state)==32?1:-1];
+typedef char timing_fits[sizeof(s2_301b_timing)<=0x94?1:-1];
 #endif
 
 #define BOND_BASE 0x3d000u
@@ -90,7 +94,10 @@ static void trace_capture(uint8_t event,const uint8_t *data,int n) {
     p[14]=s2_link.trace.command;p[15]=s2_link.trace.subcommand;
     trace_word(p+16,s2_att.mtu);p[18]=s2_link.transport.subscriptions;
     p[19]=s2_link.transport.encrypted;p[20]=s2_link.csa2;p[21]=R8(0x843b0du);
-    trace_word(p+22,R16(0x843ad4u));p[24]=s2_link.transport.count;p[25]=s2_att.pending;
+    /* On disconnect, bytes 22..23 carry the measured connection interval in
+     * microseconds instead of the link-layer event counter. */
+    trace_word(p+22,event==TRACE_DISCONNECTED?(uint16_t)(s2_timing.event_interval/16u):R16(0x843ad4u));
+    p[24]=s2_link.transport.count;p[25]=s2_att.pending;
     p[26]=s2_link.pairing;p[27]=s2_link.failed;p[28]=s2_link.mtu_offer;
     p[29]=R8(0x843a32u);p[30]=(uint8_t)(n>0 && data?data[0]:0);
     p[31]=(uint8_t)(n>1 && data?data[1]:0);
@@ -345,6 +352,7 @@ static void connected(unsigned event,const uint8_t *data,int n) {
     memset(&s2_link.trace,0,sizeof(s2_link.trace));s2_link.trace.stored=stored;
     s2_link.trace.flags=S2_TRACE_CONNECTED;s2_link.trace.last_ms=milliseconds();
     s2_link.failed=0;s2_link.last_input=R32(0x800740u);indicate_setup();
+    s2_timing.event_interval=0;s2_timing.sent_event=s2_timing.events;
     if(s2_link.advertise_pending!=ADV_PAIR_BUTTON) s2_link.advertise_pending=ADV_NONE;
     s2_link.mtu_offer=1;s2_link.wake=0;
 }
@@ -358,6 +366,54 @@ static void disconnected(unsigned event,const uint8_t *data,int n) {
     indicate_setup();
     s2_link.mtu_offer=0;s2_link.wake=0;s2_link.failed=0;s2_link.phy_reply_pending=0;
 }
+static int switch2_bluetooth(void) {
+    /* Bound to this unit by the BLE initializer, cable not in charge of the
+     * buttons (stock 0xe088, the same gate as the stock Pair handler). */
+    return s2_unit.protocol.hardware==&hardware && !FN(0xe088u,int,(void))();
+}
+void s2_301b_home_hold(void) {
+    /* A Pro Controller does not power off when Home is held: the console opens
+     * its quick menu instead. Keep the stock 2.5 s power-off for 2.4G and USB. */
+    if(switch2_bluetooth()) { R8(0x84342au)=0;return; }
+    FN(0xd0b0u,void,(void))();
+}
+enum { PAIR_TAP_MIN_MS=20, PAIR_TAP_MAX_MS=1000, POWER_OFF_DELAY_MS=150 };
+static __attribute__((noinline)) void pair_button(void) {
+    /* Raw matrix bit 18 is the top Pair button. Holding it 2.5 s still starts
+     * pairing through stock 0xd10c; a short tap disconnects and powers off. */
+    uint16_t now=milliseconds();
+    if(R32(0x84344cu)&0x40000u) {
+        if(!s2_timing.pair_down) { s2_timing.pair_down=1;s2_timing.pair_pressed=now; }
+        return;
+    }
+    if(!s2_timing.pair_down) return;
+    s2_timing.pair_down=0;
+    if(s2_timing.power_off || (uint16_t)(now-s2_timing.pair_pressed)<PAIR_TAP_MIN_MS ||
+       (uint16_t)(now-s2_timing.pair_pressed)>=PAIR_TAP_MAX_MS) return;
+    s2_timing.power_off=1;s2_timing.power_at=(uint16_t)(now+POWER_OFF_DELAY_MS);
+    motor_stop();
+    if(s2_link.transport.connected) FN(0x12438u,int,(uint8_t))(0x13);
+}
+static __attribute__((noinline)) int power_off_due(void) {
+    if(s2_timing.power_off!=1 || (uint16_t)(milliseconds()-s2_timing.power_at)>=0x8000u) return 0;
+    s2_timing.power_off=2;motor_stop();FN(0xd8e8u,void,(void))();
+    /* Stock power-off can decline (for example on external power); allow
+     * another tap instead of latching the request. */
+    s2_timing.power_off=0;
+    return 1;
+}
+enum { REPORT_LEAD_TICKS=24000u, FALLBACK_TICKS=80000u };
+static __attribute__((noinline)) int input_due(uint32_t tick) {
+    /* Queue each report about 1.5 ms before the next connection event, so it
+     * leaves with fresh input instead of waiting most of an interval in the
+     * FIFO. Without a measured interval, keep the original 5 ms cadence. */
+    uint32_t interval=s2_timing.event_interval;
+    if(interval<2u*REPORT_LEAD_TICKS || interval>400000u)
+        return tick-s2_link.last_input>=FALLBACK_TICKS;
+    if(s2_timing.sent_event==s2_timing.events)
+        return tick-s2_link.last_input>=interval+REPORT_LEAD_TICKS;
+    return tick-s2_timing.event_tick+REPORT_LEAD_TICKS>=interval;
+}
 void s2_301b_pair(void) {
     if(s2_unit.protocol.hardware!=&hardware) return;
     s2_link.pairing=1;s2_link.wake=0;s2_link.pair_started=milliseconds();R8(0x843428u)=1;
@@ -366,6 +422,7 @@ void s2_301b_pair(void) {
 void s2_301b_init(void) {
     memset(&s2_unit,0,sizeof(s2_unit));memset(&s2_link,0,sizeof(s2_link));
     memset(&s2_actuators,0,sizeof(s2_actuators));s2_att_reset(&s2_att);
+    memset(&s2_timing,0,sizeof(s2_timing));
     s2_actuators.last_tick=R32(0x800740u);
     s2_init(&s2_unit.protocol,(const uint8_t *)B80_PTR(0x84386cu),commit_bond,read_virtual,0);
     s2_transport_init(&s2_link.transport,&s2_unit.protocol,notify,0);
@@ -397,6 +454,8 @@ void s2_301b_loop(void) {
      * Leave radio and overlay state alone until BLE setup has bound this unit. */
     if(s2_unit.protocol.hardware!=&hardware) return;
     clock_update();FN(0x11220u,void,(void))();
+    pair_button();
+    if(power_off_due()) return;
     if(s2_link.failed) { motor_stop();FN(0x12438u,int,(uint8_t))(0x13);return; }
     if(s2_link.transport.connected && s2_link.advertise_pending==ADV_PAIR_BUTTON) {
         s2_link.advertise_pending=ADV_WAIT_DISCONNECT;
@@ -437,14 +496,14 @@ void s2_301b_loop(void) {
     }
     if(!s2_att.pending) s2_transport_poll(&s2_link.transport,0);
     tick=R32(0x800740u);
-    if(tick-s2_link.last_input>=80000u && !s2_att.pending && !s2_link.transport.count) {
-        s2_input input;
-        FN(0xb388u,void,(void))();FN(0xb14cu,void,(void))();sample_input(&input);
-        if(s2_transport_poll(&s2_link.transport,&input)==S2_OK) {
-            s2_link.last_input=tick;s2_link.trace.flags|=S2_TRACE_INPUT;
-            if(input.buttons[0] || input.buttons[1] || input.buttons[2])
+    if(input_due(tick) && !s2_att.pending && !s2_link.transport.count) {
+        s2_input *input=&s2_timing.input;s2_timing.sample_event=s2_timing.events;
+        FN(0xb388u,void,(void))();FN(0xb14cu,void,(void))();sample_input(input);
+        if(s2_transport_poll(&s2_link.transport,input)==S2_OK) {
+            s2_link.last_input=tick;s2_timing.sent_event=s2_timing.sample_event;s2_link.trace.flags|=S2_TRACE_INPUT;
+            if(input->buttons[0] || input->buttons[1] || input->buttons[2])
                 s2_link.trace.flags|=S2_TRACE_BUTTON;
-            if(input.buttons[1]&15) s2_link.trace.flags|=S2_TRACE_DPAD;
+            if(input->buttons[1]&15) s2_link.trace.flags|=S2_TRACE_DPAD;
         }
     }
     s2_rumble_output(&s2_actuators.player,milliseconds(),motors);

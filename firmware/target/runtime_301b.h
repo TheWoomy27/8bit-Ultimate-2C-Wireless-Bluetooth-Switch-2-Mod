@@ -5,6 +5,7 @@
 #include "s2_l2cap.h"
 #include "s2_gatt.h"
 #include "s2_rumble.h"
+#include "s2_protocol.h"
 #ifdef S2_HOST_TARGET_TEST
 extern uint8_t s2_test_registers[0x45000];
 void *s2_test_function(uintptr_t address);
@@ -47,6 +48,18 @@ typedef struct {
     s2_301b_trace trace;
 } s2_301b_link;
 typedef struct {
+    /* Connection-event timing, written by the radio channel hook (IRQ). */
+    volatile uint32_t event_tick;
+    volatile uint32_t event_interval;
+    volatile uint8_t events;
+    uint8_t sent_event,sample_event;
+    /* Top Pair button: a short press powers off, like a Pro Controller. */
+    uint8_t pair_down,power_off;
+    uint16_t pair_pressed,power_at;
+    /* The report sample lives here rather than on the reviewed main stack. */
+    s2_input input;
+} s2_301b_timing;
+typedef struct {
     s2_rumble_player player;
     uint16_t elapsed_ms;
     uint32_t last_tick;
@@ -55,10 +68,12 @@ typedef struct {
 extern s2_301b_session s2_unit;
 extern s2_301b_link s2_link;
 extern s2_301b_actuators s2_actuators;
+extern s2_301b_timing s2_timing;
 extern s2_att_state s2_att;
 void s2_301b_init(void);
 void s2_301b_loop(void);
 void s2_301b_pair(void);
+void s2_301b_home_hold(void);
 void s2_301b_phy_init(void);
 void s2_301b_phy_switch(uint8_t phy);
 void s2_301b_phy_control(const uint8_t *ll);

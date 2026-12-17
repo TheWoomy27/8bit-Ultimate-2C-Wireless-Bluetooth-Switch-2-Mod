@@ -10,7 +10,7 @@ Install a Windows .NET 9 SDK and connect the controller normally. Start PowerShe
 .\Prepare.ps1
 ```
 
-The expected normal interface is `2dc8:310a`, internal model `301b`, vendor version `1.09`. The expected target is **98,304 bytes**, SHA-256 **571b2b024a0f20202e50a07735cd9fdcf91e75e5f5560c59ed5d024a39f35c10**. Keep `private/controller-original.bin` and its printed SHA-256. A backup contains per-unit data. For an already-modified controller, supply the original saved before its first install.
+The expected normal interface is `2dc8:310a`, internal model `301b`, vendor version `1.09`. The expected target is **98,304 bytes**, SHA-256 **7d2fef5f62265ba097a7cccb77900f9c1c53f13351fd345ee8fccf5c8033fe8b**. Keep `private/controller-original.bin` and its printed SHA-256. A backup contains per-unit data. For an already-modified controller, supply the original saved before its first install.
 
 ## 2. Verify recovery before first installation
 
@@ -31,7 +31,7 @@ The recovery interface is `2dc8:3208`, internal model `301b`. Continue after the
 The installation step erases and replaces application sectors. Obtain the owner's approval and keep the USB cable connected through the final readback and restart. Use the variables above in the same shell.
 
 ```powershell
-dotnet $writer install $original $image --approved-sha256 571b2b024a0f20202e50a07735cd9fdcf91e75e5f5560c59ed5d024a39f35c10
+dotnet $writer install $original $image --approved-sha256 7d2fef5f62265ba097a7cccb77900f9c1c53f13351fd345ee8fccf5c8033fe8b
 ```
 
 The installer saves a separate preflash snapshot before the first erase and compares all 512 KiB afterward. It preserves factory calibration, bootloader, second bank and the existing pairing journal. After the controller restarts in normal USB mode, compare the running application's flash again:

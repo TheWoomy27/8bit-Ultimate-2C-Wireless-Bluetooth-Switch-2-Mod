@@ -6,6 +6,7 @@ import subprocess
 import sys
 from pathlib import Path
 from image import backup, APP_BASE, APP_END
+from tc32_exec import command as tc32
 
 ROOT=Path(__file__).resolve().parents[1]
 
@@ -14,7 +15,7 @@ def disassemble_blob(executable, path, base, size):
     cursor, output, gaps = base, [], []
     data = path.read_bytes()
     while cursor < base + size:
-        command = [str(executable), '-D', '-b', 'binary', '-m', 'tc32',
+        command = [*tc32(executable), '-D', '-b', 'binary', '-m', 'tc32',
                    '-M', 'force-thumb', f'--adjust-vma={base}',
                    f'--start-address={cursor}', str(path)]
         result = subprocess.run(command, capture_output=True, text=True)
@@ -50,7 +51,7 @@ def main():
     original=(ROOT/'private/controller-original.bin').read_bytes();backup(original)
     stock=original[APP_BASE:APP_END]
     def run(tool,args,out=None):
-        command=[str(tc/f'tc32-elf-{tool}.exe'),*map(str,args)]
+        command=[*tc32(tc/f'tc32-elf-{tool}.exe'),*map(str,args)]
         if out:
             with Path(out).open('w',encoding='utf-8') as f:
                 subprocess.run(command,stdout=f,stderr=subprocess.PIPE,check=True)

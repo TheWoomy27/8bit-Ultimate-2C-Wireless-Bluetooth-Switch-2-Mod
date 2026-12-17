@@ -70,6 +70,16 @@ void s2_301b_connect_packet(const uint8_t *dma) {
 }
 uint8_t s2_301b_channel(volatile uint8_t *connection) {
     uint8_t result;
+    /* The radio loads the data channel once per connection event, just before
+     * the event starts. Record when, and the shortest spacing seen, so the
+     * main loop can queue each input report right before the next event.
+     * The minimum restarts every 256 events to follow a parameter update. */
+    uint32_t now=R32(0x800740u),delta=now-s2_timing.event_tick;
+    s2_timing.event_tick=now;
+    if(!++s2_timing.events) s2_timing.event_interval=0;
+    if(delta>=20000u && delta<=800000u &&
+       (!s2_timing.event_interval || delta<s2_timing.event_interval))
+        s2_timing.event_interval=delta;
     if(!s2_link.csa2) return connection[5];
     /* Stock 0x12052 copies the CONNECT_IND access address to +16 in wire
      * order. The reversed copy at +20 is for the radio registers. */

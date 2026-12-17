@@ -11,7 +11,8 @@
 uint8_t s2_test_registers[0x45000];
 static uint8_t flash[0x2000],ad[31],sent[128],motors[2];
 static unsigned sent_size,programs,trace_programs,erases,disconnects,tx_busy,led_state;
-static unsigned radio_polls;
+static unsigned radio_polls,input_reports,power_offs,home_stock;
+static int usb_owner;
 static int fifo_result;
 static uint32_t flash_id=0x1360c8;
 static uint16_t flash_sr=0x3c;
@@ -74,6 +75,7 @@ static void register_event(unsigned event,void *f) {
 static int enqueue(uint16_t connection,uint16_t cid,const uint8_t *h,int hn,const uint8_t *p,int n) {
     assert(connection==0x8040 && cid==4 && hn>0 && n>=0 && hn+n<=128);
     if(tx_busy) return 0x81;
+    if(hn>=3 && h[0]==0x1b && h[1]==0x0e) ++input_reports;
     memcpy(sent,h,(size_t)hn);memcpy(sent+hn,p,(size_t)n);sent_size=(unsigned)(hn+n);return 0;
 }
 static int terminate(uint8_t reason) {
@@ -90,6 +92,9 @@ static void set_led(uint8_t id,uint8_t state) {
     assert(id==4 && state<=3);led_state=state;R8(0x843457)=state;
 }
 static int reject_ltk(uint16_t c) { assert(c==0x40);return 0; }
+static int usb_owns_buttons(void) { return usb_owner; }
+static void stock_power_off(void) { ++power_offs; }
+static void stock_home_hold(void) { ++home_stock; }
 void *s2_test_function(uintptr_t a) {
     switch(a&~(uintptr_t)1) {
     case 0xfe40:return (void *)flash_read;case 0xfe5c:case 0x10f5c:return (void *)flash_write;case 0xfe98:return (void *)erase;
@@ -110,6 +115,9 @@ void *s2_test_function(uintptr_t a) {
     case 0x111e8:case 0x114f8:case 0x121a0:return (void *)noop;
     case 0x11220:return (void *)poll_radio;
     case 0xb388:case 0xb14c:return (void *)noop;
+    case 0xe088:return (void *)usb_owns_buttons;
+    case 0xd8e8:return (void *)stock_power_off;
+    case 0xd0b0:return (void *)stock_home_hold;
     default:fprintf(stderr,"Unmodeled target call %lx\n",(unsigned long)a);abort();
     }
 }
@@ -138,6 +146,7 @@ static void command(uint8_t cmd,uint8_t sub,const uint8_t *p,size_t n) {
     uint8_t bytes[80]={cmd,0x91,1,sub,0,(uint8_t)n,0,0};if(n) memcpy(bytes+8,p,n);write_value(0x14,bytes,n+8);
 }
 static void tick(unsigned ms) { R32(0x800740)+=ms*16000u;s2_301b_loop(); }
+static void advance(uint32_t ticks) { R32(0x800740)+=ticks;s2_301b_loop(); }
 static void connect_peer(void) {
     assert(R8(0x843a32)==1);
     uint8_t dma[40]={0};dma[4]=0x65;for(unsigned i=0;i<6;++i) dma[6+i]=(uint8_t)(0xa0+i);
@@ -340,6 +349,24 @@ int main(void) {
     { uint8_t features=0x23;command(0x0c,2,&features,1);tick(1); }
     { uint8_t effect[4]={3};command(0x0a,2,effect,4);tick(1);assert(motors[0] && motors[1]); }
     tick(6);assert(sent_size==66 && sent[0]==0x1b && sent[1]==0x0e && (sent[5]&0x40));
+    { /* Reports are queued 1.5 ms before each measured connection event, once
+       * per event, with a fallback when events stop arriving. */
+        volatile uint8_t conn[24]={0};uint8_t csa2=s2_link.csa2;unsigned before;
+        s2_link.csa2=0;
+        s2_301b_channel(conn);advance(80000);s2_301b_channel(conn);
+        assert(s2_timing.event_interval==80000);before=input_reports;
+        advance(40000);assert(input_reports==before);
+        advance(16000);assert(input_reports==before+1);
+        advance(8000);assert(input_reports==before+1);
+        advance(16000);s2_301b_channel(conn);
+        advance(16000);assert(input_reports==before+1);
+        advance(40000);assert(input_reports==before+2);
+        advance(104000);assert(input_reports==before+3);
+        /* Out-of-range spacing is ignored; the shortest valid spacing wins. */
+        advance(1000);s2_301b_channel(conn);advance(120000);s2_301b_channel(conn);
+        assert(s2_timing.event_interval==80000);
+        s2_link.csa2=csa2;
+    }
     R8(0x843a32)=0;disconnect_cb(4,0,0);assert(!motors[0] && !motors[1]);tick(1);
     assert(trace_programs==6 && flash[4*64+8]==2);
     assert(!s2_link.pairing && !memcmp(ad+17,address+2,6));
@@ -373,5 +400,22 @@ int main(void) {
     connect_peer();R8(0x843a32)=0;disconnect_cb(4,0,0);tick(1);
     assert(s2_link.trace.stored==16 && trace_programs==traces && !erases && programs==4);
     assert(flash_sr==0x3c);
+    { /* Switch 2 Bluetooth: Home hold never powers off; a short Pair tap
+       * disconnects and powers off; a long Pair hold does not. */
+        unsigned d;
+        R8(0x84342a)=9;s2_301b_home_hold();assert(R8(0x84342a)==0 && !home_stock);
+        usb_owner=1;s2_301b_home_hold();assert(home_stock==1);usb_owner=0;
+        connect_peer();R8(0x8435f2)=1;tick(1);d=disconnects;
+        R32(0x84344c)=0x40000;tick(1);tick(80);R32(0x84344c)=0;tick(1);
+        assert(disconnects==d+1 && !power_offs && !motors[0] && !motors[1]);
+        tick(100);assert(!power_offs);
+        tick(60);assert(power_offs==1);
+        tick(1000);assert(power_offs==1);
+        R32(0x84344c)=0x40000;tick(1);tick(1500);R32(0x84344c)=0;tick(1);tick(300);
+        assert(power_offs==1);
+        /* Tap while not connected: no terminate, still powers off. */
+        d=disconnects;R32(0x84344c)=0x40000;tick(1);tick(50);R32(0x84344c)=0;tick(1);tick(200);
+        assert(power_offs==2 && disconnects==d);
+    }
     puts("PASS: target startup, unchanged FIFO geometry, MTU exchange, fragmented pairing, durable bond, LTK binding, controls, rumble stop and reboot reconnect against simulated stock ABI");return 0;
 }

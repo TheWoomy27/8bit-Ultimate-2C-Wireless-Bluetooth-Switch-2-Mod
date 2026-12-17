@@ -3,6 +3,7 @@ SECTIONS
 {
     /* VMA is the low execution alias; builder maps this to flash + 0x6000. */
     .hook.channel 0x1ce8 : { KEEP(*(.hook.channel)) }
+    .hook.home_hold 0xa478 : { KEEP(*(.hook.home_hold)) }
     .hook.loop 0xa4a4 : { KEEP(*(.hook.loop)) }
     s2_stock_check_mode = 0xa496;
     .hook.after_loop 0xa4a8 : { KEEP(*(.hook.after_loop)) }
@@ -27,5 +28,7 @@ SECTIONS
     ASSERT(SIZEOF(.overlay.att) <= 32, "ATT overlay overlaps L2CAP state")
     .overlay.smp 0x843c04 (NOLOAD) : { *(.overlay.smp) }
     ASSERT(SIZEOF(.overlay.smp) <= 212, "SMP overlay overlaps OTA state")
+    .overlay.timing 0x841640 (NOLOAD) : { *(.overlay.timing) }
+    ASSERT(SIZEOF(.overlay.timing) <= 0x94, "Timing overlay exceeds dead RAM code")
     /DISCARD/ : { *(.comment .note.* .ARM.*) }
 }

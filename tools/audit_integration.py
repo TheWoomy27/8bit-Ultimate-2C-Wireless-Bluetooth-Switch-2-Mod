@@ -66,7 +66,8 @@ def audit():
         totals[name]={'bytes':amount,'available':limit,'margin':limit-amount,'chain':chain}
     # Look for every direct literal reference into the four replacement regions.
     # Remaining reference-bearing stock functions are bypassed ATT/SMP routines.
-    regions=[(0x84313c,0x843178),(0x8436c0,0x8436e0),(0x843bd4,0x843bf4),(0x843c04,0x843cd8)]
+    regions=[(0x84313c,0x843178),(0x8436c0,0x8436e0),(0x843bd4,0x843bf4),(0x843c04,0x843cd8),
+             (0x841640,0x8416d4)]
     references=[]
     for line in (ROOT/'build/tc32/stock-app.disasm.txt').read_text().splitlines():
         m=re.match(r'\s*([0-9a-f]+):.*tloadr.*; \(0x([0-9a-f]+)\)',line)

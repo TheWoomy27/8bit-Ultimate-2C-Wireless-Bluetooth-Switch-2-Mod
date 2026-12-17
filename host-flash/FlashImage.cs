@@ -72,7 +72,8 @@ internal static class FlashImage
         // Any additional extension space must still match the original backup.
         if(flash.Length!=Size || original.Length!=Size) return false;
         return Matches(0x1d000,previousHashes) ||
-            Matches(0x1e000,["62D50B64FE9DD3289C8B368365D799121F550385F96FC38990FB8D0B757DBDAD"]);
+            Matches(0x1e000,["62D50B64FE9DD3289C8B368365D799121F550385F96FC38990FB8D0B757DBDAD",
+            "571B2B024A0F20202E50A07735CD9FDCF91E75E5F5560C59ED5D024A39F35C10"]);
 
         bool Matches(int previousEnd,string[] hashes) =>
             End>=previousEnd && hashes.Contains(Hash(flash.AsSpan(Base,previousEnd-Base))) &&

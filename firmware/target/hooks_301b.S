@@ -4,6 +4,8 @@
     tjl s2_301b_init
     .section .hook.loop,"ax"
     tjl s2_301b_loop
+    .section .hook.home_hold,"ax"
+    tjl s2_301b_home_hold
     .section .hook.after_loop,"ax"
     tj s2_stock_check_mode
     .section .hook.pair,"ax"
